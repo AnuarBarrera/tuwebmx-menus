@@ -1,0 +1,136 @@
+:root {
+  --board: #1c3a32;
+  --board-deep: #132820;
+  --chalk: #f4f7f2;
+  --ink: #173028;
+  --work: #e7eee9;
+  --tomato: #d64532;
+  --mango: #e0a31a;
+  --line: rgba(244, 247, 242, 0.28);
+  --focus: #24584a;
+  font-family: "Figtree", sans-serif;
+  color: var(--ink);
+  background: var(--work);
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+}
+
+button, input, select, textarea {
+  font: inherit;
+  color: inherit;
+}
+
+a { color: inherit; }
+
+:focus-visible {
+  outline: 3px solid var(--mango);
+  outline-offset: 2px;
+}
+
+.shell {
+  width: min(40rem, calc(100% - 2rem));
+  margin: 0 auto;
+  padding: 1.5rem 0 3rem;
+}
+
+.menu-page {
+  min-height: 100vh;
+  background:
+    radial-gradient(circle at top left, rgba(224, 163, 26, 0.16), transparent 28rem),
+    var(--board);
+  color: var(--chalk);
+}
+
+.menu-page .shell { width: min(46rem, calc(100% - 2rem)); }
+
+h1, h2 {
+  font-family: Fraunces, serif;
+  font-weight: 560;
+  letter-spacing: -0.03em;
+}
+
+.menu-page h1 {
+  margin: 0;
+  font-size: clamp(3rem, 10vw, 5.2rem);
+  line-height: 0.92;
+}
+
+.lede { font-size: 1.15rem; max-width: 36rem; }
+
+.row {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: baseline;
+}
+
+.price {
+  color: var(--tomato);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.soldout { opacity: 0.55; }
+
+.soldout .name { text-decoration: line-through; }
+
+.category { margin-top: 2.2rem; }
+
+.category h2 {
+  margin: 0 0 0.8rem;
+  font-size: 1.8rem;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 0.3rem;
+}
+
+.product { margin: 0.9rem 0; }
+
+.product p { margin: 0.2rem 0 0; color: rgba(244, 247, 242, 0.78); }
+
+.status-open { color: var(--mango); font-weight: 700; }
+
+form, .stack { display: grid; gap: 0.8rem; }
+
+label { display: grid; gap: 0.3rem; }
+
+input, select, textarea, button {
+  border: 1px solid #b7c7be;
+  background: white;
+  border-radius: 0.4rem;
+  padding: 0.7rem 0.8rem;
+}
+
+button {
+  background: var(--board);
+  color: var(--chalk);
+  border-color: var(--board);
+  cursor: pointer;
+}
+
+button.quiet {
+  background: transparent;
+  color: var(--ink);
+}
+
+.tabs { display: flex; gap: 0.5rem; flex-wrap: wrap; margin: 1rem 0; }
+
+.tabs button[aria-pressed="true"] { background: var(--tomato); border-color: var(--tomato); }
+
+.error { color: var(--tomato); margin: 0; }
+
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: center;
+}
+
+@media (max-width: 640px) {
+  .row { align-items: start; }
+  button, input, select { min-height: 2.8rem; }
+}
