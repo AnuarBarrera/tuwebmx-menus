@@ -1,3 +1,4 @@
+import { BackLink } from "../BackLink"
 import { useEffect, useState, type FormEvent } from "react"
 import { api, pesosToCentavos, type Membership } from "../api"
 
@@ -147,6 +148,7 @@ export function ImportMenu() {
 
   return (
     <main className="shell">
+      <BackLink to="/panel">Volver al panel</BackLink>
       <h1>Importar menú</h1>
       <p className="lede">Sube fotos de la carta para generar un borrador editable.</p>
       {error ? <p className="error">{error}</p> : null}

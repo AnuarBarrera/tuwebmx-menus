@@ -1,3 +1,4 @@
+import { BackLink } from "../BackLink"
 import { useEffect, useRef, useState } from "react"
 import { api, formatMxn, type Membership } from "../api"
 
@@ -130,6 +131,7 @@ export function Kitchen() {
 
   return (
     <main className="shell">
+      <BackLink to="/panel">Volver al panel</BackLink>
       <div className="topbar">
         <h1>Cocina</h1>
         <button type="button" onClick={() => setAlertsOn(true)}>

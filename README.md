@@ -28,7 +28,7 @@ docker compose up -d --build
 docker compose run --rm api alembic upgrade head
 ```
 
-Abre http://localhost:8080. PostgreSQL no se publica al host.
+Abre http://localhost:8585. PostgreSQL no se publica al host.
 
 Cambia `POSTGRES_PASSWORD` y `JWT_SECRET` antes de un despliegue que no sea local. Los valores `change-me` del ejemplo no son secretos, y tampoco deben usarse fuera de esta máquina.
 

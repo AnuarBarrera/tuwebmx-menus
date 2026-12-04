@@ -1,6 +1,8 @@
+import { BackLink } from "../BackLink"
 export function Privacidad() {
   return (
     <main className="shell">
+      <BackLink>Volver</BackLink>
       <h1>Aviso de privacidad</h1>
       <p className="lede">
         Aviso de demostración de TuWebMX Menús. Describe cómo se tratan los datos en esta versión de prueba.

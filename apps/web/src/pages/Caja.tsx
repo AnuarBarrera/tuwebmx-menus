@@ -1,3 +1,4 @@
+import { BackLink } from "../BackLink"
 import { useEffect, useState, type FormEvent } from "react"
 import { api, formatMxn, pesosToCentavos, type Membership } from "../api"
 
@@ -180,6 +181,7 @@ export function Caja() {
 
   return (
     <main className="shell">
+      <BackLink to="/panel">Volver al panel</BackLink>
       <div className="topbar">
         <h1>Caja</h1>
       </div>

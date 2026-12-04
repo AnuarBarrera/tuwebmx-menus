@@ -58,3 +58,19 @@ def register(client: TestClient, email: str, password: str = "clave-segura-1") -
 
 def auth_headers(payload: dict) -> dict[str, str]:
     return {"X-CSRF-Token": payload["csrf_token"]}
+
+
+@pytest.fixture(autouse=True)
+def no_real_pey(monkeypatch):
+    """Ninguna prueba llega a Pey: sin clave y sin red. Las pruebas de Pey inyectan su propio transporte."""
+    monkeypatch.setenv("PEY_API_KEY", "")
+    monkeypatch.setenv("PEY_WEBHOOK_SECRET", "")
+    monkeypatch.setenv("DEMO_PEY_BANK_ACCOUNT_ID", "")
+    import app.pey as pey_module
+
+    def refuse(request):
+        raise AssertionError(f"una prueba intentó llamar a Pey: {request.url}")
+
+    import httpx
+
+    monkeypatch.setattr(pey_module, "_transport", httpx.MockTransport(refuse))

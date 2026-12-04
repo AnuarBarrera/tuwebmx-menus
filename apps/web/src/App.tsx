@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react"
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from "react-router-dom"
 import { api, formatMxn, pesosToCentavos, type Membership } from "./api"
+import { BackLink } from "./BackLink"
 import { Caja } from "./pages/Caja"
 import { CartFlow } from "./pages/CartFlow"
 import { ImportMenu } from "./pages/ImportMenu"
@@ -38,16 +39,92 @@ const zones = [
   "America/Tijuana",
 ]
 
+function useDemoEnabled(): boolean {
+  const [enabled, setEnabled] = useState(false)
+  useEffect(() => {
+    api<{ enabled: boolean }>("/api/v1/auth/demo")
+      .then((status) => setEnabled(status.enabled))
+      .catch(() => setEnabled(false))
+  }, [])
+  return enabled
+}
+
+function DemoButton({ className = "btn btn-quiet" }: { className?: string }) {
+  const navigate = useNavigate()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+
+  async function start() {
+    setBusy(true)
+    setError("")
+    try {
+      await api("/api/v1/auth/demo", { method: "POST" })
+      navigate("/panel")
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "No se pudo abrir la demo")
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <button type="button" className={className} onClick={() => void start()} disabled={busy}>
+        {busy ? "Preparando la demo…" : "Probar la demo"}
+      </button>
+      {error ? <p className="error">{error}</p> : null}
+    </>
+  )
+}
+
+function DemoAlt() {
+  if (!useDemoEnabled()) return null
+  return (
+    <div className="demo-alt">
+      <p>¿Solo quieres verlo funcionar?</p>
+      <DemoButton />
+    </div>
+  )
+}
+
+function HomeDemo() {
+  return useDemoEnabled() ? <DemoButton /> : null
+}
+
+function Brand() {
+  return <Link className="brand" to="/">TuWebMX Menús</Link>
+}
+
 function Home() {
   return (
-    <main className="shell">
-      <h1>TuWebMX Menús</h1>
-      <p className="lede">Publica la carta del negocio y compártela para que pidan sin crear una cuenta.</p>
-      <div className="tabs">
-        <Link to="/entrar">Entrar</Link>
-        <Link to="/crear-cuenta">Crear cuenta</Link>
-      </div>
-    </main>
+    <>
+      <div className="home-strip" aria-hidden="true" />
+      <main className="shell home">
+        <p className="brand">TuWebMX Menús</p>
+        <h1>Tu carta en línea, con pago CoDi.</h1>
+        <p className="lede">
+          Publica tu carta y compártela. Tus clientes piden y pagan desde el celular, sin crear una cuenta.
+        </p>
+        <div className="actions">
+          <Link className="btn" to="/crear-cuenta">Crear cuenta</Link>
+          <Link className="btn btn-quiet" to="/entrar">Entrar</Link>
+          <HomeDemo />
+        </div>
+        <ol className="steps">
+          <li>
+            <strong>Sube la foto de tu carta</strong>
+            <span>Revisas el borrador y corriges precios antes de publicar.</span>
+          </li>
+          <li>
+            <strong>Comparte tu enlace</strong>
+            <span>El cliente elige, y el servidor calcula el total.</span>
+          </li>
+          <li>
+            <strong>Cobra con CoDi</strong>
+            <span>El dinero cae en la CLABE de tu negocio y ves cada entrada en caja.</span>
+          </li>
+        </ol>
+      </main>
+    </>
   )
 }
 
@@ -73,6 +150,7 @@ function AuthForm({ mode }: { mode: "login" | "register" }) {
 
   return (
     <main className="shell">
+      <Brand />
       <h1>{mode === "login" ? "Entrar" : "Crear cuenta"}</h1>
       <form onSubmit={submit}>
         <label>
@@ -93,7 +171,8 @@ function AuthForm({ mode }: { mode: "login" | "register" }) {
         {error ? <p className="error">{error}</p> : null}
         <button type="submit">{mode === "login" ? "Entrar" : "Crear cuenta"}</button>
       </form>
-      {mode === "register" ? <p><Link to="/privacidad">Aviso de privacidad</Link></p> : null}
+      <DemoAlt />
+      {mode === "register" ? <p className="legal"><Link to="/privacidad">Aviso de privacidad</Link></p> : null}
     </main>
   )
 }
@@ -112,17 +191,20 @@ function PublicMenu() {
   return (
     <main className="menu-page">
       <div className="shell">
+        <BackLink>Volver</BackLink>
         {error ? <p>{error}</p> : null}
         {menu ? (
           <>
-            <p className={menu.is_open ? "status-open" : ""}>
+            <p className={menu.is_open ? "status status-open" : "status"}>
               {menu.is_manually_closed ? "Cerrado por hoy" : menu.is_open ? "Abierto ahora" : "Cerrado ahora"}
             </p>
             <h1>{menu.name}</h1>
-            <p><Link to={`/m/${menu.slug}/pedir`}>Hacer un pedido</Link></p>
-            {menu.address ? <p>{menu.address}</p> : null}
-            {menu.maps_url ? <p><a href={menu.maps_url}>Cómo llegar</a></p> : null}
-            <section>
+            {menu.address ? <p className="place">{menu.address}</p> : null}
+            <div className="actions">
+              <Link className="btn" to={`/m/${menu.slug}/pedir`}>Hacer un pedido</Link>
+              {menu.maps_url ? <a className="btn btn-quiet" href={menu.maps_url}>Cómo llegar</a> : null}
+            </div>
+            <section className="hours">
               {days.map((day, weekday) => {
                 const slots = menu.hours.filter((hour) => hour.weekday === weekday)
                 if (slots.length === 0) return null
@@ -148,7 +230,7 @@ function PublicMenu() {
                 ))}
               </section>
             ))}
-            <p><Link to="/privacidad">Aviso de privacidad</Link></p>
+            <p className="legal"><Link to="/privacidad">Aviso de privacidad</Link></p>
           </>
         ) : null}
       </div>
@@ -306,6 +388,7 @@ function Panel() {
   if (!business) {
     return (
       <main className="shell">
+        <Brand />
         <h1>Tu negocio</h1>
         <form onSubmit={createBusiness}>
           <label>Nombre<input value={name} onChange={(event) => setName(event.target.value)} required /></label>
@@ -326,6 +409,7 @@ function Panel() {
 
   return (
     <main className="shell">
+      <Brand />
       <div className="topbar">
         <h1>{business.name}</h1>
         <span className="tabs">

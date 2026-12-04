@@ -1,3 +1,4 @@
+import { BackLink } from "../BackLink"
 import { useEffect, useState, type FormEvent } from "react"
 import { useParams } from "react-router-dom"
 import { api, formatMxn } from "../api"
@@ -36,8 +37,29 @@ type PublicOrder = {
     provider: string
     amount_centavos: number
     simulation: boolean
+    real: boolean
     phone_number?: string
   } | null
+}
+
+const orderStatusLabel: Record<string, string> = {
+  awaiting_payment: "Esperando el pago",
+  paid: "Pagado",
+  preparing: "En preparación",
+  ready: "Listo para recoger",
+  completed: "Entregado",
+  cancelled: "Cancelado",
+}
+
+function paymentMessage(payment: NonNullable<PublicOrder["payment"]>): string {
+  const phone = payment.phone_number ? ` al celular ····${payment.phone_number}` : ""
+  if (payment.status === "confirmed") return "Pago recibido. Gracias."
+  if (payment.simulation) return `Simulación: este importe no se cobra de verdad${phone}.`
+  if (payment.status === "unknown") {
+    return "Estamos confirmando el cobro con el banco. No lo repitas: si ya autorizaste, se verá aquí."
+  }
+  if (payment.status === "created") return "Enviando la solicitud CoDi…"
+  return `Enviamos una solicitud CoDi${phone}. Ábrela en la app de tu banco y autoriza el pago. Esta pantalla se actualiza sola.`
 }
 
 function newIdempotencyKey(): string {
@@ -77,6 +99,28 @@ export function CartFlow() {
       .catch((reason) => setError(reason instanceof Error ? reason.message : "Menú no encontrado"))
   }, [slug])
 
+  const storageKey = `pedido:${slug}`
+
+  // Al volver a abrir la página se recupera el pedido en curso, para no perder el número.
+  useEffect(() => {
+    const saved = window.localStorage.getItem(storageKey)
+    if (!saved) return
+    refreshPublicOrder(saved)
+      .then((result) => {
+        if (result === "delivered") {
+          window.localStorage.removeItem(storageKey)
+          setDelivered(true)
+        } else {
+          setOrder(result)
+        }
+      })
+      .catch(() => window.localStorage.removeItem(storageKey))
+  }, [storageKey])
+
+  useEffect(() => {
+    if (order?.token) window.localStorage.setItem(storageKey, order.token)
+  }, [order?.token, storageKey])
+
   useEffect(() => {
     const token = order?.token
     if (!token) return
@@ -86,6 +130,7 @@ export function CartFlow() {
         const result = await refreshPublicOrder(current)
         if (cancelled) return
         if (result === "delivered") {
+          window.localStorage.removeItem(storageKey)
           setDelivered(true)
           setOrder(null)
         } else {
@@ -101,7 +146,7 @@ export function CartFlow() {
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [order?.token])
+  }, [order?.token, storageKey])
 
   function setQuantity(productId: string, value: number) {
     setQuantities((current) => ({
@@ -190,6 +235,7 @@ export function CartFlow() {
   }
 
   function resetCart() {
+    window.localStorage.removeItem(storageKey)
     setOrder(null)
     setDelivered(false)
     setQuantities({})
@@ -203,6 +249,7 @@ export function CartFlow() {
     return (
       <main className="menu-page">
         <div className="shell">
+          <BackLink to={`/m/${slug}`}>Volver a la carta</BackLink>
           <p>Pedido entregado</p>
         </div>
       </main>
@@ -212,6 +259,7 @@ export function CartFlow() {
   return (
     <main className="menu-page">
       <div className="shell">
+        <BackLink to={`/m/${slug}`}>Volver a la carta</BackLink>
         <h1>{menu?.name ?? "Pedido"}</h1>
         {error ? <p className="error">{error}</p> : null}
         {!order ? (
@@ -257,15 +305,22 @@ export function CartFlow() {
           </form>
         ) : (
           <div className="stack">
-            <p>
-              Número de orden: <strong>{order.order_number}</strong>
-            </p>
-            <p>
-              Total del servidor: <span className="price">{formatMxn(order.total_centavos)}</span>
-            </p>
-            <p>Estado: {order.status}</p>
-            {!order.payment ? (
+            <section className="ticket" aria-label="Tu pedido">
+              <p className="ticket-caption">Tu pedido</p>
+              <p className="ticket-number">{order.order_number}</p>
+              <p className="ticket-status">{orderStatusLabel[order.status] ?? order.status}</p>
+              <p className="ticket-total">
+                Total <span className="price">{formatMxn(order.total_centavos)}</span>
+              </p>
+              {order.service_ref ? <p className="ticket-total">{order.service_ref}</p> : null}
+            </section>
+            {order.status !== "awaiting_payment" && order.status !== "cancelled" ? (
+              <p className="pay-state">Dile al personal tu número de pedido cuando lo recojas.</p>
+            ) : null}
+            {!order.payment || order.payment.status === "failed" || order.payment.status === "expired" ? (
               <>
+                {order.payment?.status === "expired" ? <p>La solicitud venció sin pago. Puedes enviar otra.</p> : null}
+                {order.payment?.status === "failed" ? <p>No pudimos enviar la solicitud. Intenta de nuevo.</p> : null}
                 <label>
                   Celular (10 dígitos)
                   <input
@@ -276,14 +331,13 @@ export function CartFlow() {
                   />
                 </label>
                 <button type="button" onClick={() => void startPayment()} disabled={loading}>
-                  Iniciar cobro
+                  {order.payment ? "Enviar otra solicitud" : "Pagar con CoDi"}
                 </button>
               </>
             ) : (
               <>
-                <p>Notificación CoDi {order.payment.simulation ? "(simulación)" : ""}</p>
-                {order.payment.phone_number ? <p>Teléfono: ····{order.payment.phone_number}</p> : null}
-                {order.payment.status !== "confirmed" ? (
+                <p className="pay-state">{paymentMessage(order.payment)}</p>
+                {order.payment.simulation && order.payment.status !== "confirmed" ? (
                   <button type="button" onClick={() => void simulatePayment()} disabled={loading}>
                     Simular pago
                   </button>

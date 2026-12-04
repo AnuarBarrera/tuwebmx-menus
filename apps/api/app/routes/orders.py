@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from app import payments, pey
 from app.access import current_actor, membership_role, require_csrf
 from app.db import get_engine, set_context
 from app.hours import Interval, is_open
@@ -94,9 +95,24 @@ def _mask_phone(phone: object) -> str | None:
     return digits[-4:]
 
 
-def pey_codi_push_body(phone_number: str, amount_centavos: int) -> dict[str, object]:
-    """Body for POST https://api.pey.mx/codi/pn. Amount is pesos. This build does not send it."""
-    return {"phoneNumber": phone_number, "amount": amount_centavos / 100}
+def _int_env(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, "").strip() or default)
+    except ValueError:
+        return default
+
+
+# Topes del cobro real. Los cobros de un negocio demo por encima del tope se simulan.
+def _demo_real_max_centavos() -> int:
+    return _int_env("DEMO_REAL_MAX_CENTAVOS", 100)
+
+
+def _phone_limit_per_hour() -> int:
+    return _int_env("PEY_PHONE_LIMIT_PER_HOUR", 3)
+
+
+def _global_limit_per_hour() -> int:
+    return _int_env("PEY_GLOBAL_LIMIT_PER_HOUR", 60)
 
 
 def _attempt_out(row) -> dict:
@@ -107,6 +123,7 @@ def _attempt_out(row) -> dict:
         "provider": provider,
         "amount_centavos": row["amount_centavos"],
         "simulation": provider == "fake",
+        "real": provider == "pey",
         "phone_number": _mask_phone(row["phone_number"]),
     }
 
@@ -468,7 +485,67 @@ def create_public_order(slug: str, body: OrderIn, request: Request, response: Re
 @router.get("/public/orders/{token}")
 def get_public_order(token: str) -> dict:
     with _engine().begin() as conn:
-        return _public_order(conn, token)
+        order = _public_order(conn, token)
+        ids = conn.execute(
+            text("SELECT id::text AS id, business_id::text AS business_id FROM order_by_public_token(:token)"),
+            {"token": token},
+        ).mappings().first()
+    payment = order["payment"]
+    if payment and payment["real"] and payment["status"] in {"created", "pending", "unknown"} and ids:
+        payments.reconcile(ids["business_id"], ids["id"])
+        with _engine().begin() as conn:
+            return _public_order(conn, token)
+    return order
+
+
+def _payment_context(conn, order: dict) -> dict:
+    """Datos del negocio y del pedido para decidir cómo se cobra. Necesita contexto de miembro."""
+    set_context(conn, business_id=order["business_id"], user_id=None, access="member")
+    business = conn.execute(
+        text("SELECT name, is_demo FROM businesses WHERE id = :id"),
+        {"id": order["business_id"]},
+    ).mappings().first()
+    payout = conn.execute(
+        text("SELECT pey_account_id, codi_status FROM payout_accounts WHERE business_id = :id"),
+        {"id": order["business_id"]},
+    ).mappings().first()
+    number = conn.execute(
+        text("SELECT order_number FROM orders WHERE id = :id AND business_id = :business_id"),
+        {"id": order["id"], "business_id": order["business_id"]},
+    ).scalar_one()
+    set_context(conn, business_id=order["business_id"], user_id=None, access="checkout")
+    bank_account_id = None
+    if payout is not None and payout["codi_status"] == "active" and payout["pey_account_id"]:
+        bank_account_id = payout["pey_account_id"]
+    return {
+        "name": business["name"] if business else "",
+        "is_demo": bool(business and business["is_demo"]),
+        "bank_account_id": bank_account_id,
+        "order_number": int(number),
+    }
+
+
+def _finish_attempt(
+    business_id: str, attempt_id: str, status: str, *, external_ref: str | None = None, detail: str | None = None
+) -> None:
+    with _engine().begin() as conn:
+        set_context(conn, business_id=business_id, user_id=None, access="member")
+        conn.execute(
+            text(
+                """
+                UPDATE payment_attempts
+                SET status = :status, external_ref = :external_ref, detail = :detail, updated_at = now()
+                WHERE id = :id AND business_id = :business_id AND status = 'created'
+                """
+            ),
+            {
+                "status": status,
+                "external_ref": external_ref,
+                "detail": detail,
+                "id": attempt_id,
+                "business_id": business_id,
+            },
+        )
 
 
 @router.post("/public/orders/{token}/payment-attempts", status_code=201)
@@ -492,7 +569,7 @@ def create_payment_attempt(token: str, body: PaymentAttemptIn, response: Respons
         ).mappings().all()
         if any(row["status"] == "confirmed" for row in attempts):
             raise HTTPException(status_code=409, detail="el pedido ya tiene un cobro confirmado")
-        open_attempt = next((row for row in attempts if row["status"] in {"pending", "unknown"}), None)
+        open_attempt = next((row for row in attempts if row["status"] in {"created", "pending", "unknown"}), None)
         if open_attempt is not None:
             response.status_code = 200
             return _attempt_out(open_attempt)
@@ -500,17 +577,34 @@ def create_payment_attempt(token: str, body: PaymentAttemptIn, response: Respons
             raise HTTPException(status_code=409, detail="el pedido no acepta un cobro")
         attempt_id = str(uuid4())
         amount_centavos = int(locked["total_centavos"])
-        if os.environ.get("PEY_API_KEY", "").strip():
-            pey_codi_push_body(phone, amount_centavos)
+        info = _payment_context(conn, order)
+        real = pey.configured() and (not info["is_demo"] or amount_centavos <= _demo_real_max_centavos())
+        bank_account_id = None
+        if real:
+            if info["is_demo"]:
+                # Demo: deposita en la cuenta indicada o, si no hay, en la cuenta ligada a la API key.
+                bank_account_id = os.environ.get("DEMO_PEY_BANK_ACCOUNT_ID", "").strip() or None
+            else:
+                bank_account_id = info["bank_account_id"]
+                if bank_account_id is None:
+                    raise HTTPException(status_code=409, detail="este negocio aún no tiene una cuenta CoDi activa")
+            usage = conn.execute(
+                text("SELECT phone_count, global_count FROM pey_push_usage(:phone)"), {"phone": phone}
+            ).one()
+            if usage.phone_count >= _phone_limit_per_hour():
+                raise HTTPException(status_code=429, detail="ya enviamos varios cobros a este celular, espera una hora")
+            if usage.global_count >= _global_limit_per_hour():
+                raise HTTPException(status_code=429, detail="demasiados cobros por ahora, intenta en unos minutos")
         conn.execute(
             text(
                 """
                 INSERT INTO payment_attempts (
                   id, business_id, order_id, provider, amount_centavos, currency,
-                  status, idempotency_key, phone_number
+                  status, idempotency_key, phone_number, expires_at
                 ) VALUES (
-                  :id, :business_id, :order_id, 'fake', :amount_centavos, 'MXN',
-                  'pending', :idempotency_key, :phone_number
+                  :id, :business_id, :order_id, :provider, :amount_centavos, 'MXN',
+                  :status, :idempotency_key, :phone_number,
+                  CASE WHEN :provider = 'pey' THEN now() + make_interval(secs => :ttl) END
                 )
                 """
             ),
@@ -518,20 +612,43 @@ def create_payment_attempt(token: str, body: PaymentAttemptIn, response: Respons
                 "id": attempt_id,
                 "business_id": order["business_id"],
                 "order_id": order["id"],
+                "provider": "pey" if real else "fake",
+                "status": "created" if real else "pending",
                 "amount_centavos": amount_centavos,
                 "idempotency_key": attempt_id,
                 "phone_number": phone,
+                "ttl": pey.PUSH_EXPIRATION_SECONDS,
             },
         )
-    return _attempt_out(
-        {
-            "id": attempt_id,
-            "status": "pending",
-            "provider": "fake",
-            "amount_centavos": amount_centavos,
-            "phone_number": phone,
-        }
-    )
+    attempt = {
+        "id": attempt_id,
+        "provider": "pey" if real else "fake",
+        "amount_centavos": amount_centavos,
+        "phone_number": phone,
+    }
+    if not real:
+        return _attempt_out({**attempt, "status": "pending"})
+
+    # La intención ya quedó guardada. La llamada a Pey va fuera de cualquier transacción abierta.
+    business_id = order["business_id"]
+    try:
+        result = pey.create_push(
+            amount_centavos=amount_centavos,
+            phone_number=phone,
+            concept=f"Pedido {info['order_number']} {info['name']}"[:40],
+            num_ref=str(info["order_number"])[:7],
+            bank_account_id=bank_account_id,
+            metadata={"orderId": order["id"], "attemptId": attempt_id},
+        )
+    except pey.PeyRejected as exc:
+        _finish_attempt(business_id, attempt_id, "failed", detail=str(exc)[:200])
+        raise HTTPException(status_code=502, detail="no pudimos enviar la notificación CoDi, intenta de nuevo") from exc
+    except pey.PeyUncertain as exc:
+        # No sabemos si Pey creó el cobro: queda unknown y no se emite otro hasta reconciliar.
+        _finish_attempt(business_id, attempt_id, "unknown", detail=str(exc)[:200])
+        return _attempt_out({**attempt, "status": "unknown"})
+    _finish_attempt(business_id, attempt_id, "pending", external_ref=result["transaction_id"])
+    return _attempt_out({**attempt, "status": "pending"})
 
 
 @router.post("/public/orders/{token}/payment-attempts/{attempt_id}/simulate")
@@ -604,6 +721,7 @@ def simulate_payment(token: str, attempt_id: UUID) -> dict:
 @router.get("/businesses/{business_id}/orders")
 def list_orders(business_id: UUID, request: Request) -> list[dict]:
     user_id = _member(request, business_id, write=False)
+    payments.reconcile(str(business_id))
     with _engine().begin() as conn:
         set_context(conn, business_id=str(business_id), user_id=user_id, access="member")
         rows = conn.execute(
