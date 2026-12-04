@@ -2,7 +2,7 @@
 
 Demo de hackathon para que un restaurante publique su carta, reciba pedidos y vea sus entradas de dinero. El comensal no crea cuenta. El cobro digital usa una notificación push de CoDi a través de Pey. Sin clave de Pey, el pago se simula y queda rotulado como simulación.
 
-La spec del producto está en `SPEC-TuWebMX-Menus-v0.3.md`. La nota sobre facturación está en `docs/nota-fiscal.md`. El aviso de privacidad usa `contacto@tuwebmx.com`.
+El aviso de privacidad usa `contacto@tuwebmx.com`.
 
 Licencia Apache 2.0.
 

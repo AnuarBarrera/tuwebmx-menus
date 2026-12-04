@@ -8,3 +8,8 @@ dist
 uploads
 *.pyc
 .superpowers/
+# Documentación de desarrollo: solo local
+AGENTS.md
+SPEC-*.md
+consolidacion.md
+docs/
