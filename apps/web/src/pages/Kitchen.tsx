@@ -71,6 +71,8 @@ export function Kitchen() {
   const [error, setError] = useState("")
   const [busy, setBusy] = useState<string | null>(null)
   const chime = useChime()
+  // Solo `play` es estable entre renders; depender del objeto entero reiniciaba el sondeo en cada render.
+  const playChime = chime.play
   const seen = useRef<Set<string> | null>(null)
   const chimeOn = useRef(false)
   chimeOn.current = chime.on
@@ -82,14 +84,14 @@ export function Kitchen() {
       const active = list.filter((order) => columns.some((column) => column.status === order.status))
       // Suena cuando llega un pedido pagado que no estaba en la lista anterior.
       const fresh = active.filter((order) => order.status === "paid" && seen.current && !seen.current.has(order.id))
-      if (fresh.length && chimeOn.current) chime.play()
+      if (fresh.length && chimeOn.current) playChime()
       seen.current = new Set(active.map((order) => order.id))
       setOrders(active)
       setError("")
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "No se pudieron cargar los pedidos")
     }
-  }, [businessId, chime])
+  }, [businessId, playChime])
 
   useEffect(() => {
     if (!businessId) return
