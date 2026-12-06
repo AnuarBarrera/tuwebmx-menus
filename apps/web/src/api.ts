@@ -44,3 +44,62 @@ export function formatMxn(cents: number): string {
   const fraction = String(Math.abs(cents) % 100).padStart(2, "0")
   return `$${whole}.${fraction}`
 }
+
+export type Hour = { weekday: number; opens: string; closes: string }
+
+export type Product = {
+  id: string
+  name: string
+  description: string | null
+  price_centavos: number
+  disponible: boolean
+}
+
+export type Category = { id: string; name: string; products: Product[] }
+
+export type BusinessProfile = {
+  name: string
+  slug: string
+  timezone: string
+  address: string | null
+  maps_url: string | null
+  is_manually_closed: boolean
+}
+
+export type PayoutAccount = {
+  alias: string
+  legal_name: string
+  clabe_last4: string
+  entity: "PERSON" | "BUSINESS"
+  tax_id: string | null
+  registered: boolean
+  codi_status: "stored" | "pending" | "processing" | "active" | "error"
+  error: string | null
+  can_charge: boolean
+}
+
+export type Session = { email: string; membership: Membership | null }
+
+export async function loadSession(): Promise<Session> {
+  const me = await api<{ user: { email: string }; memberships: Membership[] }>("/api/v1/me")
+  return { email: me.user.email, membership: me.memberships[0] ?? null }
+}
+
+export const weekdays = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+
+export const timezones = [
+  "America/Mexico_City",
+  "America/Cancun",
+  "America/Mazatlan",
+  "America/Hermosillo",
+  "America/Tijuana",
+]
+
+export function browserTimezone(): string {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  return timezones.includes(zone) ? zone : "America/Mexico_City"
+}
+
+export function menuUrl(slug: string): string {
+  return `${window.location.origin}/m/${slug}`
+}

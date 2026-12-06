@@ -10,7 +10,7 @@ from tests.test_orders import _business, _open_all_week, _order, _pay, _product
 
 MEXICO = ZoneInfo("America/Mexico_City")
 PHONE = "5512346789"
-CLABE = "012345678901234567"
+CLABE = "012345678901234568"
 
 
 def _staff(client, owner: dict, business_id: str, email: str, role: str) -> dict:
@@ -219,9 +219,19 @@ def test_owner_stores_clabe_and_staff_receives_403(client):
         headers=auth_headers(owner),
     )
     assert saved.status_code == 200, saved.text
-    assert saved.json()["codi_status"] == "stored"
-    assert saved.json()["clabe"] == CLABE
-    assert saved.json()["pey_account_id"] is None
+    account = saved.json()["account"]
+    assert account["codi_status"] == "stored"
+    assert account["clabe_last4"] == CLABE[-4:]
+    assert account["registered"] is False
+    assert account["can_charge"] is False
+    assert "clabe" not in account
+
+    bad_digit = client.put(
+        f"/api/v1/businesses/{business_id}/payout-account",
+        json={**payload, "clabe": "012345678901234567"},
+        headers=auth_headers(owner),
+    )
+    assert bad_digit.status_code == 400
 
     caja = _switch(client, owner, "caja@example.com")
     assert client.put(

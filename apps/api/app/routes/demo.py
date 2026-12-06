@@ -1,19 +1,23 @@
+import logging
 import os
 import secrets
-from uuid import uuid4
+import shutil
+from pathlib import Path
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Response
 from sqlalchemy import text
 
 from app.db import get_engine, set_context
 from app.routes.auth import _record_attempt, _start_session
-from app.security import deployment_mode, hash_password
+from app.security import deployment_mode, hash_password, upload_dir
 
 router = APIRouter()
 
 # Tope de demos nuevas por ventana de 15 minutos, para todo el servidor.
 DEMO_LIMIT = 30
 _RATE_KEY = "demo:global"
+logger = logging.getLogger(__name__)
 
 _MENU = [
     (
@@ -46,6 +50,31 @@ def _available() -> bool:
     return demo_enabled() and deployment_mode() == "saas"
 
 
+def demo_max_age_hours() -> int:
+    try:
+        return max(1, int(os.environ.get("DEMO_MAX_AGE_HOURS", "24")))
+    except ValueError:
+        return 24
+
+
+def purge_old_demos(engine) -> int:
+    """Borra las demos más viejas que DEMO_MAX_AGE_HOURS, con sus datos y fotos. Nunca toca negocios reales."""
+    with engine.begin() as conn:
+        removed = [
+            str(row[0])
+            for row in conn.execute(
+                text("SELECT purge_demo_businesses(make_interval(hours => :hours))"),
+                {"hours": demo_max_age_hours()},
+            )
+        ]
+    root = Path(upload_dir()).resolve()
+    for business_id in removed:
+        folder = (root / str(UUID(business_id))).resolve()
+        if folder.parent == root:
+            shutil.rmtree(folder, ignore_errors=True)
+    return len(removed)
+
+
 @router.get("/auth/demo")
 def demo_status() -> dict:
     return {"enabled": _available()}
@@ -59,6 +88,14 @@ def demo_login(response: Response) -> dict:
     engine = get_engine()
     if engine is None:
         raise HTTPException(status_code=503, detail="base de datos no disponible")
+
+    # La limpieza no debe impedir abrir una demo nueva.
+    try:
+        purged = purge_old_demos(engine)
+        if purged:
+            logger.info("demos borradas: %s", purged)
+    except Exception:
+        logger.exception("no se pudieron borrar las demos viejas")
 
     user_id = str(uuid4())
     business_id = str(uuid4())

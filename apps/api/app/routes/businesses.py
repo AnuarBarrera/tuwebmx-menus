@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from app import pey
 from app.access import (
     current_actor,
     membership_role,
@@ -98,7 +99,7 @@ def _business_row(conn, business_id: UUID) -> dict:
         text(
             """
             SELECT id::text, slug, name, timezone, currency, status, address, maps_url,
-                   is_manually_closed, logo_file_id::text AS logo_file_id
+                   is_manually_closed, logo_file_id::text AS logo_file_id, is_demo
             FROM businesses
             WHERE id = :id
             """
@@ -275,6 +276,93 @@ def create_staff(business_id: UUID, body: StaffIn, request: Request) -> dict:
     return _add_staff(business_id, actor.user_id, email, body.password, body.role)
 
 
+def clabe_is_valid(clabe: str) -> bool:
+    """CLABE de 18 dígitos con dígito verificador correcto (pesos 3, 7, 1)."""
+    if _CLABE.fullmatch(clabe) is None:
+        return False
+    weights = (3, 7, 1) * 6
+    total = sum((int(digit) * weights[index]) % 10 for index, digit in enumerate(clabe[:17]))
+    return (10 - total % 10) % 10 == int(clabe[17])
+
+
+def _payout_out(row, *, is_demo: bool) -> dict:
+    return {
+        "alias": row["alias"],
+        "legal_name": row["legal_name"],
+        "clabe_last4": row["clabe"][-4:],
+        "entity": row["entity"],
+        "tax_id": row["tax_id"],
+        "registered": row["pey_account_id"] is not None,
+        "codi_status": row["codi_status"],
+        "error": row["pey_error"],
+        "can_charge": row["codi_status"] == "active" and row["pey_account_id"] is not None,
+        "is_demo": is_demo,
+    }
+
+
+_PAYOUT_COLUMNS = "alias, legal_name, clabe, entity, tax_id, pey_account_id, codi_status, pey_error"
+
+
+def _read_payout(business_id: UUID, user_id: str):
+    with _engine().begin() as conn:
+        set_context(conn, business_id=str(business_id), user_id=user_id, access="member")
+        is_demo = conn.execute(
+            text("SELECT is_demo FROM businesses WHERE id = :id"), {"id": str(business_id)}
+        ).scalar_one()
+        row = conn.execute(
+            text(
+                f"""
+                SELECT {_PAYOUT_COLUMNS},
+                       checked_at IS NULL OR checked_at < now() - interval '60 seconds' AS stale
+                FROM payout_accounts WHERE business_id = :id
+                """
+            ),
+            {"id": str(business_id)},
+        ).mappings().first()
+    return row, bool(is_demo)
+
+
+@router.get("/businesses/{business_id}/payout-account")
+def get_payout_account(business_id: UUID, request: Request) -> dict:
+    actor = current_actor(request)
+    require_owner(membership_role(actor.user_id, business_id))
+    row, is_demo = _read_payout(business_id, actor.user_id)
+    if row is None:
+        return {"account": None, "is_demo": is_demo}
+    waiting = row["codi_status"] in ("pending", "processing") and row["pey_account_id"]
+    if waiting and row["stale"] and pey.configured():
+        # Consulta a Pey fuera de la transacción; si no responde, se muestra lo último conocido.
+        try:
+            fresh = pey.get_bank_account(row["pey_account_id"])
+        except pey.PeyError:
+            fresh = None
+        with _engine().begin() as conn:
+            set_context(conn, business_id=str(business_id), user_id=actor.user_id, access="member")
+            if fresh is not None:
+                conn.execute(
+                    text(
+                        """
+                        UPDATE payout_accounts SET codi_status = :status, pey_error = :error,
+                          checked_at = now(), updated_at = now()
+                        WHERE business_id = :id AND pey_account_id = :pey_id
+                        """
+                    ),
+                    {
+                        "status": fresh["codi_status"],
+                        "error": fresh["error"],
+                        "id": str(business_id),
+                        "pey_id": row["pey_account_id"],
+                    },
+                )
+            else:
+                conn.execute(
+                    text("UPDATE payout_accounts SET checked_at = now() WHERE business_id = :id"),
+                    {"id": str(business_id)},
+                )
+        row, is_demo = _read_payout(business_id, actor.user_id)
+    return {"account": _payout_out(row, is_demo=is_demo), "is_demo": is_demo}
+
+
 @router.put("/businesses/{business_id}/payout-account")
 def put_payout_account(business_id: UUID, body: PayoutAccountIn, request: Request) -> dict:
     actor = current_actor(request)
@@ -282,22 +370,56 @@ def put_payout_account(business_id: UUID, body: PayoutAccountIn, request: Reques
     require_owner(membership_role(actor.user_id, business_id))
     alias = body.alias.strip()
     legal_name = body.legal_name.strip()
+    clabe = body.clabe.strip()
     if not alias or not legal_name:
         raise HTTPException(status_code=400, detail="faltan datos de la cuenta")
-    if _CLABE.fullmatch(body.clabe) is None:
-        raise HTTPException(status_code=400, detail="la CLABE debe tener 18 dígitos")
-    tax_id = body.tax_id.strip() if body.tax_id else None
-    # Sin PEY_API_KEY no hay alta en Pey: la cuenta queda stored. Tampoco se llama a Pey si la clave existe.
+    if not clabe_is_valid(clabe):
+        raise HTTPException(status_code=400, detail="revisa la CLABE: deben ser 18 dígitos y el último no coincide")
+    tax_id = body.tax_id.strip().upper() if body.tax_id and body.tax_id.strip() else None
+    if tax_id is not None and len(tax_id) != (12 if body.entity == "BUSINESS" else 13):
+        raise HTTPException(
+            status_code=400, detail="el RFC tiene 12 caracteres para persona moral y 13 para persona física"
+        )
+    existing, is_demo = _read_payout(business_id, actor.user_id)
+    pey_account_id = None
     codi_status = "stored"
+    pey_error = None
+    keep = (
+        existing is not None
+        and existing["clabe"] == clabe
+        and existing["pey_account_id"] is not None
+        and existing["codi_status"] != "error"
+    )
+    if keep:
+        # Pey no permite editar una cuenta: la misma CLABE conserva su alta.
+        pey_account_id = existing["pey_account_id"]
+        codi_status = existing["codi_status"]
+    elif pey.configured() and not is_demo:
+        # La demo nunca da de alta cuentas reales a nombre de la API key.
+        try:
+            result = pey.register_bank_account(
+                alias=alias, name=legal_name, clabe=clabe, entity=body.entity, tax_id=tax_id
+            )
+        except pey.PeyRejected as exc:
+            raise HTTPException(status_code=400, detail=f"Pey rechazó la cuenta: {exc}") from exc
+        except pey.PeyUncertain as exc:
+            raise HTTPException(
+                status_code=502, detail="no pudimos confirmar el alta con Pey, intenta en un momento"
+            ) from exc
+        pey_account_id = result["id"]
+        codi_status = result["codi_status"]
+        pey_error = result["error"]
     with _engine().begin() as conn:
         set_context(conn, business_id=str(business_id), user_id=actor.user_id, access="member")
         row = conn.execute(
             text(
-                """
+                f"""
                 INSERT INTO payout_accounts (
-                  id, business_id, alias, legal_name, clabe, entity, tax_id, pey_account_id, codi_status
+                  id, business_id, alias, legal_name, clabe, entity, tax_id, pey_account_id, codi_status,
+                  pey_error, checked_at
                 ) VALUES (
-                  :id, :business_id, :alias, :legal_name, :clabe, :entity, :tax_id, NULL, :codi_status
+                  :id, :business_id, :alias, :legal_name, :clabe, :entity, :tax_id, :pey_account_id,
+                  :codi_status, :pey_error, now()
                 )
                 ON CONFLICT (business_id) DO UPDATE SET
                   alias = EXCLUDED.alias,
@@ -305,9 +427,12 @@ def put_payout_account(business_id: UUID, body: PayoutAccountIn, request: Reques
                   clabe = EXCLUDED.clabe,
                   entity = EXCLUDED.entity,
                   tax_id = EXCLUDED.tax_id,
+                  pey_account_id = EXCLUDED.pey_account_id,
                   codi_status = EXCLUDED.codi_status,
+                  pey_error = EXCLUDED.pey_error,
+                  checked_at = now(),
                   updated_at = now()
-                RETURNING alias, legal_name, clabe, entity, tax_id, pey_account_id, codi_status
+                RETURNING {_PAYOUT_COLUMNS}
                 """
             ),
             {
@@ -315,21 +440,15 @@ def put_payout_account(business_id: UUID, body: PayoutAccountIn, request: Reques
                 "business_id": str(business_id),
                 "alias": alias,
                 "legal_name": legal_name,
-                "clabe": body.clabe,
+                "clabe": clabe,
                 "entity": body.entity,
-                "tax_id": tax_id or None,
+                "tax_id": tax_id,
+                "pey_account_id": pey_account_id,
                 "codi_status": codi_status,
+                "pey_error": pey_error,
             },
         ).mappings().one()
-    return {
-        "alias": row["alias"],
-        "legal_name": row["legal_name"],
-        "clabe": row["clabe"],
-        "entity": row["entity"],
-        "tax_id": row["tax_id"],
-        "pey_account_id": row["pey_account_id"],
-        "codi_status": row["codi_status"],
-    }
+    return {"account": _payout_out(row, is_demo=is_demo), "is_demo": is_demo}
 
 
 @router.get("/businesses/{business_id}/hours")

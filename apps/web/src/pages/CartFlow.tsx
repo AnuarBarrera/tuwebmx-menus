@@ -1,4 +1,4 @@
-import { BackLink } from "../BackLink"
+import { MenuHeader } from "../components/MenuHeader"
 import { useEffect, useState, type FormEvent } from "react"
 import { useParams } from "react-router-dom"
 import { api, formatMxn } from "../api"
@@ -6,6 +6,12 @@ import { api, formatMxn } from "../api"
 type Menu = {
   name: string
   slug: string
+  accepts_codi: boolean
+  is_demo: boolean
+  demo_charge_centavos: number | null
+  is_open: boolean
+  is_manually_closed: boolean
+  address: string | null
   categories: {
     id: string
     name: string
@@ -59,7 +65,7 @@ function paymentMessage(payment: NonNullable<PublicOrder["payment"]>): string {
     return "Estamos confirmando el cobro con el banco. No lo repitas: si ya autorizaste, se verá aquí."
   }
   if (payment.status === "created") return "Enviando la solicitud CoDi…"
-  return `Enviamos una solicitud CoDi${phone}. Ábrela en la app de tu banco y autoriza el pago. Esta pantalla se actualiza sola.`
+  return `Enviamos una solicitud CoDi por ${formatMxn(payment.amount_centavos)}${phone}. Ábrela en la app de tu banco y autoriza el pago. Esta pantalla se actualiza sola.`
 }
 
 function newIdempotencyKey(): string {
@@ -86,7 +92,7 @@ export function CartFlow() {
   const [quantities, setQuantities] = useState<Record<string, number>>({})
   const [alias, setAlias] = useState("")
   const [serviceRef, setServiceRef] = useState("")
-  const [phone, setPhone] = useState("")
+  const [phone, setPhone] = useState(() => window.localStorage.getItem("celular-codi") ?? "")
   const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey)
   const [order, setOrder] = useState<PublicOrder | null>(null)
   const [delivered, setDelivered] = useState(false)
@@ -204,6 +210,7 @@ export function CartFlow() {
           body: JSON.stringify({ phone_number: phone }),
         },
       )
+      window.localStorage.setItem("celular-codi", phone)
       setOrder({ ...order, payment: attempt })
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "No se pudo iniciar el cobro")
@@ -241,15 +248,18 @@ export function CartFlow() {
     setQuantities({})
     setAlias("")
     setServiceRef("")
-    setPhone("")
     setIdempotencyKey(newIdempotencyKey())
   }
+
+  const prices = new Map(menu?.categories.flatMap((category) => category.products.map((product) => [product.id, product.price_centavos] as const)) ?? [])
+  const itemCount = Object.values(quantities).reduce((sum, quantity) => sum + quantity, 0)
+  const subtotal = Object.entries(quantities).reduce((sum, [id, quantity]) => sum + (prices.get(id) ?? 0) * quantity, 0)
 
   if (delivered) {
     return (
       <main className="menu-page">
+        {menu ? <MenuHeader menu={menu} back={{ to: `/m/${slug}`, label: "Volver a la carta" }} /> : null}
         <div className="shell">
-          <BackLink to={`/m/${slug}`}>Volver a la carta</BackLink>
           <p>Pedido entregado</p>
         </div>
       </main>
@@ -258,50 +268,73 @@ export function CartFlow() {
 
   return (
     <main className="menu-page">
+      {menu ? <MenuHeader menu={menu} back={{ to: `/m/${slug}`, label: "Volver a la carta" }} /> : null}
       <div className="shell">
-        <BackLink to={`/m/${slug}`}>Volver a la carta</BackLink>
-        <h1>{menu?.name ?? "Pedido"}</h1>
+        {order ? null : <h1 className="page-title">Arma tu pedido</h1>}
         {error ? <p className="error">{error}</p> : null}
         {!order ? (
-          <form onSubmit={submitOrder} className="stack">
+          <form onSubmit={submitOrder} className="stack order-form">
+            {menu && !menu.is_open ? (
+              <p className="error">
+                {menu.is_manually_closed ? "El negocio cerró por hoy" : "El negocio está fuera de horario"}: puedes ver la carta, pero no
+                recibe pedidos en este momento.
+              </p>
+            ) : null}
             {menu?.categories.map((category) => (
               <section className="category" key={category.id}>
                 <h2>{category.name}</h2>
-                {category.products.map((product) => (
-                  <article className={product.disponible ? "product" : "product soldout"} key={product.id}>
-                    <div className="row">
-                      <strong className="name">{product.name}</strong>
-                      <span className="price">{formatMxn(product.price_centavos)}</span>
-                    </div>
-                    {product.description ? <p>{product.description}</p> : null}
-                    {product.disponible ? (
-                      <label>
-                        Cantidad
-                        <input
-                          type="number"
-                          min={0}
-                          value={quantities[product.id] ?? 0}
-                          onChange={(event) => setQuantity(product.id, Number(event.target.value))}
-                        />
-                      </label>
-                    ) : (
-                      <p>Agotado</p>
-                    )}
-                  </article>
-                ))}
+                {category.products.map((product) => {
+                  const count = quantities[product.id] ?? 0
+                  return (
+                    <article className={product.disponible ? (count ? "product picked" : "product") : "product soldout"} key={product.id}>
+                      <div className="row">
+                        <strong className="name">{product.name}</strong>
+                        <span className="price">{formatMxn(product.price_centavos)}</span>
+                      </div>
+                      {product.description ? <p>{product.description}</p> : null}
+                      {product.disponible ? (
+                        count === 0 ? (
+                          <button type="button" className="add-btn" onClick={() => setQuantity(product.id, 1)}>
+                            Agregar
+                          </button>
+                        ) : (
+                          <div className="stepper" role="group" aria-label={`Cantidad de ${product.name}`}>
+                            <button type="button" aria-label="Quitar uno" onClick={() => setQuantity(product.id, count - 1)}>−</button>
+                            <span aria-live="polite">{count}</span>
+                            <button type="button" aria-label="Agregar uno" onClick={() => setQuantity(product.id, count + 1)}>+</button>
+                          </div>
+                        )
+                      ) : (
+                        <p>Agotado</p>
+                      )}
+                    </article>
+                  )
+                })}
               </section>
             ))}
+            <fieldset className="service">
+              <legend>¿Cómo lo quieres?</legend>
+              <div className="choices compact">
+                {["Para comer aquí", "Para llevar"].map((option) => (
+                  <button key={option} type="button" role="radio" aria-checked={serviceRef === option} className="choice" onClick={() => setServiceRef(option)}>
+                    <strong>{option}</strong>
+                  </button>
+                ))}
+              </div>
+            </fieldset>
             <label>
-              Alias (opcional)
-              <input value={alias} onChange={(event) => setAlias(event.target.value)} />
+              Tu nombre (opcional, para llamarte)
+              <input value={alias} onChange={(event) => setAlias(event.target.value)} autoComplete="given-name" maxLength={40} />
             </label>
-            <label>
-              Mesa o recogida (opcional)
-              <input value={serviceRef} onChange={(event) => setServiceRef(event.target.value)} />
-            </label>
-            <button type="submit" disabled={loading || !menu}>
-              {loading ? "Enviando…" : "Enviar pedido"}
-            </button>
+            <div className="cart-bar">
+              <span>
+                {itemCount === 0 ? "Elige tus platillos" : `${itemCount} ${itemCount === 1 ? "platillo" : "platillos"} · `}
+                {itemCount ? <strong className="price">{formatMxn(subtotal)}</strong> : null}
+              </span>
+              <button type="submit" disabled={loading || !menu || !menu.is_open || itemCount === 0}>
+                {loading ? "Enviando…" : "Hacer pedido"}
+              </button>
+            </div>
           </form>
         ) : (
           <div className="stack">
@@ -317,13 +350,27 @@ export function CartFlow() {
             {order.status !== "awaiting_payment" && order.status !== "cancelled" ? (
               <p className="pay-state">Dile al personal tu número de pedido cuando lo recojas.</p>
             ) : null}
-            {!order.payment || order.payment.status === "failed" || order.payment.status === "expired" ? (
-              <>
+            {menu && !menu.accepts_codi && !order.payment ? (
+              order.status === "awaiting_payment" ? (
+                <p className="pay-state">Paga en caja y di tu número de pedido. Esta pantalla se actualiza sola.</p>
+              ) : null
+            ) : order.status === "awaiting_payment" &&
+              (!order.payment || order.payment.status === "failed" || order.payment.status === "expired") ? (
+              <div className="pay-box">
+                {menu?.is_demo ? (
+                  <p className="demo-note">
+                    Es una demo: aunque tu pedido sume {formatMxn(order.total_centavos)}, te llegará un cobro CoDi real de solo{" "}
+                    {formatMxn(menu.demo_charge_centavos ?? 100)}.
+                  </p>
+                ) : null}
                 {order.payment?.status === "expired" ? <p>La solicitud venció sin pago. Puedes enviar otra.</p> : null}
                 {order.payment?.status === "failed" ? <p>No pudimos enviar la solicitud. Intenta de nuevo.</p> : null}
                 <label>
-                  Celular (10 dígitos)
+                  Tu celular ligado a CoDi
                   <input
+                    type="tel"
+                    autoComplete="tel-national"
+                    placeholder="10 dígitos"
                     inputMode="numeric"
                     maxLength={10}
                     value={phone}
@@ -331,10 +378,14 @@ export function CartFlow() {
                   />
                 </label>
                 <button type="button" onClick={() => void startPayment()} disabled={loading}>
-                  {order.payment ? "Enviar otra solicitud" : "Pagar con CoDi"}
+                  {order.payment
+                    ? "Enviar otra solicitud"
+                    : menu?.is_demo
+                      ? `Pagar ${formatMxn(menu.demo_charge_centavos ?? 100)} de prueba con CoDi`
+                      : `Pagar ${formatMxn(order.total_centavos)} con CoDi`}
                 </button>
-              </>
-            ) : (
+              </div>
+            ) : order.payment ? (
               <>
                 <p className="pay-state">{paymentMessage(order.payment)}</p>
                 {order.payment.simulation && order.payment.status !== "confirmed" ? (
@@ -343,7 +394,7 @@ export function CartFlow() {
                   </button>
                 ) : null}
               </>
-            )}
+            ) : null}
             <button type="button" className="quiet" onClick={resetCart}>
               Nuevo pedido
             </button>

@@ -1,6 +1,6 @@
-import { BackLink } from "../BackLink"
 import { useEffect, useState, type FormEvent } from "react"
 import { api, formatMxn, pesosToCentavos, type Membership } from "../api"
+import { PanelLayout, useMembership } from "./Panel"
 
 type CajaOrder = {
   id: string
@@ -10,101 +10,27 @@ type CajaOrder = {
   service_ref: string | null
   created_at: string
   order_number: number
+  lines: { name: string; quantity: number }[]
 }
 
-type PayoutAccountBody = {
-  alias: string
-  legal_name: string
-  clabe: string
-  entity: "PERSON" | "BUSINESS"
-  tax_id?: string
-}
-
-export function PayoutAccount({ businessId }: { businessId: string }) {
-  const [alias, setAlias] = useState("")
-  const [legalName, setLegalName] = useState("")
-  const [clabe, setClabe] = useState("")
-  const [entity, setEntity] = useState<"PERSON" | "BUSINESS">("PERSON")
-  const [taxId, setTaxId] = useState("")
-  const [error, setError] = useState("")
-  const [saved, setSaved] = useState(false)
-  const [loading, setLoading] = useState(false)
-
-  async function submit(event: FormEvent) {
-    event.preventDefault()
-    setError("")
-    setSaved(false)
-    setLoading(true)
-    const body: PayoutAccountBody = {
-      alias: alias.trim(),
-      legal_name: legalName.trim(),
-      clabe: clabe.trim(),
-      entity,
-    }
-    const rfc = taxId.trim()
-    if (rfc) body.tax_id = rfc
-    try {
-      await api(`/api/v1/businesses/${businessId}/payout-account`, {
-        method: "PUT",
-        body: JSON.stringify(body),
-      })
-      setSaved(true)
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "No se pudo guardar la CLABE")
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  return (
-    <form onSubmit={submit} className="stack">
-      <h2>Cuenta de cobro (CLABE)</h2>
-      {error ? <p className="error">{error}</p> : null}
-      {saved ? <p>Cuenta guardada.</p> : null}
-      <label>
-        Alias
-        <input value={alias} onChange={(event) => setAlias(event.target.value)} required />
-      </label>
-      <label>
-        Nombre o razón social
-        <input value={legalName} onChange={(event) => setLegalName(event.target.value)} required />
-      </label>
-      <label>
-        CLABE (18 dígitos)
-        <input
-          inputMode="numeric"
-          value={clabe}
-          onChange={(event) => setClabe(event.target.value.replace(/\D/g, "").slice(0, 18))}
-          required
-        />
-      </label>
-      <label>
-        Tipo de titular
-        <select value={entity} onChange={(event) => setEntity(event.target.value as "PERSON" | "BUSINESS")}>
-          <option value="PERSON">Persona física</option>
-          <option value="BUSINESS">Persona moral</option>
-        </select>
-      </label>
-      <label>
-        RFC (opcional)
-        <input value={taxId} onChange={(event) => setTaxId(event.target.value)} />
-      </label>
-      <button type="submit" disabled={loading}>
-        {loading ? "Guardando…" : "Guardar CLABE"}
-      </button>
-    </form>
-  )
+const statusLabel: Record<string, string> = {
+  awaiting_payment: "Esperando pago",
+  paid: "Pagado",
+  preparing: "En preparación",
+  ready: "Listo",
+  completed: "Entregado",
+  cancelled: "Cancelado",
 }
 
 export function Caja() {
+  const membership = useMembership()
   const [businessId, setBusinessId] = useState<string | null>(null)
-  const [role, setRole] = useState<string | null>(null)
   const [orders, setOrders] = useState<CajaOrder[]>([])
   const [error, setError] = useState("")
   const [loading, setLoading] = useState(false)
   const [concept, setConcept] = useState("")
   const [cashAmount, setCashAmount] = useState("")
-  const [section, setSection] = useState<"pedidos" | "efectivo" | "clabe">("pedidos")
+  const [section, setSection] = useState<"pedidos" | "efectivo">("pedidos")
 
   useEffect(() => {
     api<{ memberships: Membership[] }>("/api/v1/me")
@@ -112,7 +38,6 @@ export function Caja() {
         const first = me.memberships[0]
         if (first) {
           setBusinessId(first.business_id)
-          setRole(first.role)
         }
       })
       .catch((reason) => setError(reason instanceof Error ? reason.message : "No se pudo cargar la sesión"))
@@ -149,6 +74,23 @@ export function Caja() {
     }
   }
 
+  async function cancelOrder(order: CajaOrder) {
+    if (!businessId || !window.confirm(`¿Cancelar el pedido #${order.order_number}?`)) return
+    setError("")
+    setLoading(true)
+    try {
+      await api(`/api/v1/businesses/${businessId}/orders/${order.id}/transition`, {
+        method: "POST",
+        body: JSON.stringify({ to_status: "cancelled" }),
+      })
+      setOrders(await api<CajaOrder[]>(`/api/v1/businesses/${businessId}/orders`))
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "No se pudo cancelar")
+    } finally {
+      setLoading(false)
+    }
+  }
+
   async function registerCashSale(event: FormEvent) {
     event.preventDefault()
     if (!businessId) return
@@ -171,52 +113,51 @@ export function Caja() {
     }
   }
 
-  if (!businessId && !error) {
-    return (
-      <main className="shell">
-        <p>Cargando…</p>
-      </main>
-    )
-  }
-
   return (
-    <main className="shell">
-      <BackLink to="/panel">Volver al panel</BackLink>
-      <div className="topbar">
-        <h1>Caja</h1>
-      </div>
+    <PanelLayout membership={membership}>
+      <h1>Pedidos y caja</h1>
       <div className="tabs">
-        {(["pedidos", "efectivo", "clabe"] as const).map((item) => (
+        {(["pedidos", "efectivo"] as const).map((item) => (
           <button key={item} type="button" aria-pressed={section === item} onClick={() => setSection(item)}>
-            {item === "pedidos" ? "Pedidos" : item === "efectivo" ? "Venta en efectivo" : "CLABE"}
+            {item === "pedidos" ? "Pedidos de hoy" : "Anotar venta en efectivo"}
           </button>
         ))}
       </div>
       {error ? <p className="error">{error}</p> : null}
       {businessId ? (
-        <p>
+        <p className="hint">
           <a href={`/api/v1/businesses/${businessId}/reports/sales.xlsx`}>Descargar ventas (Excel)</a>
         </p>
       ) : null}
       {section === "pedidos" ? (
         <div className="stack">
-          {orders.length === 0 ? <p>Sin pedidos.</p> : null}
+          {orders.length === 0 ? <p className="empty">Todavía no hay pedidos. Comparte tu carta para recibir el primero.</p> : null}
           {orders.map((order) => (
-            <article key={order.id} className="product">
-              <div className="row">
-                <strong>
-                  #{order.order_number} · {order.customer_alias ?? "Cliente"} · {order.service_ref ?? "—"}
-                </strong>
-                <span className="price">{formatMxn(order.total_centavos)}</span>
+            <article key={order.id} className={`order-card status-${order.status}`}>
+              <div className="order-card-top">
+                <span className="order-number">#{order.order_number}</span>
+                <span className={`pill pill-${order.status}`}>{statusLabel[order.status] ?? order.status}</span>
               </div>
-              <p>
-                {order.status} ·{" "}
-                {new Date(order.created_at).toLocaleString("es-MX", { timeZone: "America/Mexico_City" })}
+              <ul className="order-lines">
+                {order.lines.map((line, index) => (
+                  <li key={`${line.name}-${index}`}><strong>{line.quantity}×</strong> {line.name}</li>
+                ))}
+              </ul>
+              <p className="order-meta">
+                {order.customer_alias ?? "Cliente"}
+                {order.service_ref ? ` · ${order.service_ref}` : ""} ·{" "}
+                {new Date(order.created_at).toLocaleTimeString("es-MX", { timeZone: "America/Mexico_City", hour: "2-digit", minute: "2-digit" })}
+                {" · "}<strong className="price">{formatMxn(order.total_centavos)}</strong>
               </p>
               {order.status === "awaiting_payment" ? (
-                <button type="button" disabled={loading} onClick={() => void cashOrder(order.id)}>
-                  Cobrar en efectivo
-                </button>
+                <div className="actions tight">
+                  <button type="button" disabled={loading} onClick={() => void cashOrder(order.id)}>
+                    Cobrar {formatMxn(order.total_centavos)} en efectivo
+                  </button>
+                  <button type="button" className="quiet" disabled={loading} onClick={() => void cancelOrder(order)}>
+                    Cancelar
+                  </button>
+                </div>
               ) : null}
             </article>
           ))}
@@ -238,10 +179,6 @@ export function Caja() {
           </button>
         </form>
       ) : null}
-      {section === "clabe" && businessId && role === "owner" ? <PayoutAccount businessId={businessId} /> : null}
-      {section === "clabe" && businessId && role !== "owner" ? (
-        <p>Solo el propietario puede configurar la CLABE.</p>
-      ) : null}
-    </main>
+    </PanelLayout>
   )
 }

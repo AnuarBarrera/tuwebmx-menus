@@ -2,11 +2,13 @@ import json
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from app.access import current_actor, membership_role, require_csrf, require_owner
 from app.db import get_engine, set_context
+from app.extraction import ExtractionError
 from app.extraction import extract_menu as _extract_menu
 from app.images import normalize_image, safe_storage_path
 from app.security import upload_dir
@@ -87,7 +89,15 @@ async def create_import(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    draft = extract_menu([cleaned for cleaned, _mime, _suffix in cleaned_images])
+    try:
+        # La lectura tarda segundos: fuera del bucle de eventos para no frenar las demás peticiones.
+        draft = await run_in_threadpool(extract_menu, [cleaned for cleaned, _mime, _suffix in cleaned_images])
+    except ExtractionError as exc:
+        raise HTTPException(
+            status_code=502, detail="no pudimos leer la foto, intenta con otra más nítida o de frente"
+        ) from exc
+    if not any(category["products"] for category in draft["categories"]):
+        raise HTTPException(status_code=422, detail="no encontramos platillos en la foto, prueba con otra")
     import_id = str(uuid4())
     written: list[tuple[object, str, str, str, int]] = []
     try:

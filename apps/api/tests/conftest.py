@@ -33,7 +33,7 @@ def database(migrated_database):
                   payment_events, payment_attempts, order_lines, orders,
                   menu_import_files, menu_imports,
                   products, categories, business_hours, stored_files,
-                  memberships, businesses, sessions, auth_attempts, users
+                  memberships, businesses, sessions, auth_attempts, login_codes, users
                 RESTART IDENTITY CASCADE
                 """
             )
@@ -74,3 +74,19 @@ def no_real_pey(monkeypatch):
     import httpx
 
     monkeypatch.setattr(pey_module, "_transport", httpx.MockTransport(refuse))
+
+
+@pytest.fixture(autouse=True)
+def no_real_mail(monkeypatch):
+    """Ninguna prueba manda correo real. test_login_code instala su propio buzón."""
+    monkeypatch.setenv("RESEND_API_KEY", "")
+    monkeypatch.setenv("MAIL_FROM", "")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    import httpx
+
+    import app.mailer as mailer_module
+
+    def refuse(request):
+        raise AssertionError(f"una prueba intentó mandar correo: {request.url}")
+
+    monkeypatch.setattr(mailer_module, "_transport", httpx.MockTransport(refuse))

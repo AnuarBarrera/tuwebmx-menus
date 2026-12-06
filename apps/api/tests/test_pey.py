@@ -269,20 +269,25 @@ def _demo_menu(client, monkeypatch) -> dict:
     return {"slug": slug, "products": products}
 
 
-def test_demo_only_sends_the_one_peso_item_to_pey(client, database, monkeypatch):
+def test_demo_charges_one_real_peso_whatever_the_order_total(client, database, monkeypatch):
     fake = _real(monkeypatch)
     demo = _demo_menu(client, monkeypatch)
+    menu = client.get(f"/api/v1/public/menus/{demo['slug']}").json()
+    assert menu["is_demo"] is True and menu["demo_charge_centavos"] == 100
 
-    _, expensive = _start(client, demo["slug"], demo["products"]["Taco al pastor"])
+    token, expensive = _start(client, demo["slug"], demo["products"]["Taco al pastor"])
     assert expensive.status_code == 201
-    assert expensive.json()["simulation"] is True and expensive.json()["real"] is False
-    assert fake.calls == []
-
-    _, cheap = _start(client, demo["slug"], demo["products"]["Taco de prueba"], key="k2")
-    assert cheap.json()["real"] is True and cheap.json()["status"] == "pending"
+    payment = expensive.json()
+    assert payment["real"] is True and payment["simulation"] is False
+    assert payment["amount_centavos"] == 100
     [push] = fake.pushes()
-    assert push["amount"] == 1.0
+    assert push["amount"] == 1.0  # el pedido vale $35, pero la demo solo cobra un peso
     assert "bankAccountId" not in push  # sin cuenta configurada: cae en la cuenta ligada a la API key
+
+    # El peso real confirma el pedido completo.
+    body = _event("01TX0001", 1.0)
+    assert client.post("/api/v1/webhooks/pey", content=body, headers=_signed(body)).status_code == 200
+    assert _order_status(client, token) == "paid"
 
 
 def test_demo_uses_the_configured_bank_account(client, database, monkeypatch):

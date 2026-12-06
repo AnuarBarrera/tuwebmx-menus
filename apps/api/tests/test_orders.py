@@ -118,6 +118,7 @@ def test_idempotent_replay_returns_the_original_order(client):
     assert listed.json()[0]["id"] not in first.text
     assert listed.json()[0]["total_centavos"] == 7000
     assert listed.json()[0]["service_ref"] == "Mesa 4"
+    assert listed.json()[0]["lines"] == [{"name": "Pastor", "quantity": 2}]
 
 
 def test_replay_keeps_the_original_total_after_the_catalog_changes(client):

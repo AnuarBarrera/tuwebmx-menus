@@ -6,10 +6,15 @@ import urllib.request
 from collections.abc import Callable
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-DEFAULT_MODEL = "google/gemma-4-31b-it:free"
+DEFAULT_MODEL = "google/gemini-3-flash-preview"
+FALLBACK_MODEL = "google/gemini-2.5-flash-lite"
 PRICE_WARNING = "precio ilegible"
 
 Transport = Callable[[str, dict[str, str], dict], dict]
+
+
+class ExtractionError(Exception):
+    """Había clave pero la foto no se pudo leer: el usuario debe reintentar, no recibir un borrador falso."""
 
 _PROMPT = (
     "Devuelve únicamente JSON, sin prosa ni markdown. "
@@ -27,23 +32,28 @@ def extract_menu(images: list[bytes], *, transport: Transport | None = None) -> 
     api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
     if not api_key:
         return _fixed_draft()
-    model = os.environ.get("OPENROUTER_MODEL", "").strip() or DEFAULT_MODEL
-    payload = {
-        "model": model,
-        "messages": [
-            {
-                "role": "user",
-                "content": [{"type": "text", "text": _PROMPT}, *_image_parts(images)],
-            }
-        ],
-    }
+    primary = os.environ.get("OPENROUTER_MODEL", "").strip() or DEFAULT_MODEL
+    models = [primary] if primary == FALLBACK_MODEL else [primary, FALLBACK_MODEL]
     headers = {"Authorization": f"Bearer {api_key}"}
     send = transport or _post_json
-    try:
-        body = send(OPENROUTER_URL, headers, payload)
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
-        return _fixed_draft()
-    return _draft_from_response(body)
+    for model in models:
+        payload = {
+            "model": model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": _PROMPT}, *_image_parts(images)],
+                }
+            ],
+        }
+        try:
+            body = send(OPENROUTER_URL, headers, payload)
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+            continue
+        draft = _draft_from_response(body)
+        if draft is not None:
+            return draft
+    raise ExtractionError("no pudimos leer la carta")
 
 
 def _fixed_draft() -> dict:
@@ -95,7 +105,7 @@ def _post_json(url: str, headers: dict[str, str], payload: dict) -> dict:
         headers={**headers, "Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
+    with urllib.request.urlopen(request, timeout=60) as response:
         raw = response.read().decode()
     parsed = json.loads(raw)
     if not isinstance(parsed, dict):
@@ -103,16 +113,16 @@ def _post_json(url: str, headers: dict[str, str], payload: dict) -> dict:
     return parsed
 
 
-def _draft_from_response(body: object) -> dict:
+def _draft_from_response(body: object) -> dict | None:
     if not isinstance(body, dict):
-        return _fixed_draft()
+        return None
     content = _message_content(body)
     parsed = _parse_json_content(content)
     if parsed is None:
-        return _fixed_draft()
+        return None
     categories = _categories(parsed)
     if categories is None:
-        return _fixed_draft()
+        return None
     return {"categories": categories}
 
 

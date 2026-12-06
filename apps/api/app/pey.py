@@ -2,6 +2,8 @@
 
 - POST /codi/pn          envía la notificación push CoDi.
 - GET  /transaction/{id} lee el estado (PENDING o PAID) de una transacción.
+- POST /bank-account     da de alta la CLABE de un negocio (queda PENDING hasta que Banxico la activa).
+- GET  /bank-account/{id} lee el estado CoDi de esa cuenta.
 Los montos hacia Pey van en pesos MXN; dentro del sistema son centavos enteros.
 """
 
@@ -125,6 +127,59 @@ def get_transaction(transaction_id: str) -> dict | None:
     except (ValueError, KeyError, TypeError) as exc:
         raise PeyUncertain("respuesta ilegible de Pey") from exc
     return {"status": status, "amount_centavos": pesos_to_centavos(data.get("amount"))}
+
+
+BANK_STATUSES = {"PENDING": "pending", "PROCESSING": "processing", "ACTIVE": "active", "ERROR": "error"}
+
+
+def _error_message(response: httpx.Response) -> str:
+    try:
+        message = response.json()["error"]["message"]
+    except (ValueError, KeyError, TypeError):
+        return f"Pey respondió {response.status_code}"
+    return str(message)[:200]
+
+
+def _bank_result(response: httpx.Response) -> dict:
+    try:
+        data = response.json()
+        account_id = data["id"]
+        status = BANK_STATUSES[data["codiStatus"]]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise PeyUncertain("respuesta ilegible de Pey") from exc
+    if not isinstance(account_id, str) or not account_id:
+        raise PeyUncertain("respuesta sin id de cuenta")
+    error = data.get("errorMessage")
+    return {"id": account_id, "codi_status": status, "error": str(error)[:200] if error else None}
+
+
+def register_bank_account(*, alias: str, name: str, clabe: str, entity: str, tax_id: str | None) -> dict:
+    body: dict[str, str] = {"alias": alias, "name": name, "clabe": clabe, "entity": entity}
+    if tax_id:
+        body["taxId"] = tax_id
+    try:
+        with _client() as client:
+            response = client.post("/bank-account", json=body)
+    except httpx.HTTPError as exc:
+        raise PeyUncertain("sin respuesta de Pey") from exc
+    if response.status_code == 200:
+        return _bank_result(response)
+    if 400 <= response.status_code < 500:
+        raise PeyRejected(_error_message(response))
+    raise PeyUncertain(f"Pey respondió {response.status_code}")
+
+
+def get_bank_account(account_id: str) -> dict | None:
+    try:
+        with _client() as client:
+            response = client.get(f"/bank-account/{account_id}")
+    except httpx.HTTPError as exc:
+        raise PeyUncertain("sin respuesta de Pey") from exc
+    if response.status_code == 404:
+        return None
+    if response.status_code != 200:
+        raise PeyUncertain(f"Pey respondió {response.status_code}")
+    return _bank_result(response)
 
 
 def _secret_key(secret: str) -> bytes:

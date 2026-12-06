@@ -1,6 +1,6 @@
-import { BackLink } from "../BackLink"
-import { useEffect, useRef, useState } from "react"
-import { api, formatMxn, type Membership } from "../api"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { api, formatMxn } from "../api"
+import { PanelLayout, useMembership } from "./Panel"
 
 type KitchenOrder = {
   id: string
@@ -10,174 +10,163 @@ type KitchenOrder = {
   customer_alias: string | null
   service_ref: string | null
   created_at: string
+  lines: { name: string; quantity: number }[]
 }
 
-type DailyReport = {
-  date: string
-  timezone: string
-  confirmed_centavos: number
-  count: number
+type DailyReport = { date: string; confirmed_centavos: number; count: number }
+
+// Cada estado tiene un solo paso siguiente: es el único que el servidor acepta.
+const columns = [
+  { status: "paid", title: "Nuevos", action: "Empezar a preparar", to: "preparing" },
+  { status: "preparing", title: "En preparación", action: "Marcar listo", to: "ready" },
+  { status: "ready", title: "Listos para entregar", action: "Entregado", to: "completed" },
+] as const
+
+/** Un solo AudioContext, creado y desbloqueado con el clic del usuario (los navegadores bloquean el sonido sin él). */
+function useChime() {
+  const context = useRef<AudioContext | null>(null)
+  const [on, setOn] = useState(false)
+
+  const play = useCallback(() => {
+    const audio = context.current
+    if (!audio) return
+    const now = audio.currentTime
+    for (const [offset, frequency] of [[0, 880], [0.18, 1175]] as const) {
+      const oscillator = audio.createOscillator()
+      const gain = audio.createGain()
+      oscillator.frequency.value = frequency
+      gain.gain.setValueAtTime(0.0001, now + offset)
+      gain.gain.exponentialRampToValueAtTime(0.25, now + offset + 0.02)
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.16)
+      oscillator.connect(gain).connect(audio.destination)
+      oscillator.start(now + offset)
+      oscillator.stop(now + offset + 0.17)
+    }
+  }, [])
+
+  async function toggle() {
+    if (on) {
+      setOn(false)
+      return
+    }
+    context.current ??= new AudioContext()
+    await context.current.resume()
+    setOn(true)
+    play()
+  }
+
+  return { on, toggle, play }
 }
 
-function mexicoCityDate(): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Mexico_City",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date())
-}
-
-function beep() {
-  const context = new AudioContext()
-  const oscillator = context.createOscillator()
-  const gain = context.createGain()
-  oscillator.connect(gain)
-  gain.connect(context.destination)
-  oscillator.frequency.value = 880
-  gain.gain.value = 0.15
-  oscillator.start()
-  setTimeout(() => {
-    oscillator.stop()
-    void context.close()
-  }, 180)
+function minutesAgo(iso: string): string {
+  const minutes = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000))
+  return minutes < 1 ? "ahora" : `hace ${minutes} min`
 }
 
 export function Kitchen() {
-  const [businessId, setBusinessId] = useState<string | null>(null)
+  const membership = useMembership()
+  const businessId = membership?.business_id
   const [orders, setOrders] = useState<KitchenOrder[]>([])
   const [report, setReport] = useState<DailyReport | null>(null)
   const [error, setError] = useState("")
-  const [alertsOn, setAlertsOn] = useState(false)
-  const seenIds = useRef<Set<string>>(new Set())
-  const alertsOnRef = useRef(false)
-  const ordersHydrated = useRef(false)
+  const [busy, setBusy] = useState<string | null>(null)
+  const chime = useChime()
+  const seen = useRef<Set<string> | null>(null)
+  const chimeOn = useRef(false)
+  chimeOn.current = chime.on
 
-  useEffect(() => {
-    alertsOnRef.current = alertsOn
-  }, [alertsOn])
-
-  useEffect(() => {
-    api<{ memberships: Membership[] }>("/api/v1/me")
-      .then((me) => {
-        const first = me.memberships[0]
-        if (first) setBusinessId(first.business_id)
-      })
-      .catch((reason) => setError(reason instanceof Error ? reason.message : "No se pudo cargar la sesión"))
-  }, [])
+  const refresh = useCallback(async () => {
+    if (!businessId) return
+    try {
+      const list = await api<KitchenOrder[]>(`/api/v1/businesses/${businessId}/orders`)
+      const active = list.filter((order) => columns.some((column) => column.status === order.status))
+      // Suena cuando llega un pedido pagado que no estaba en la lista anterior.
+      const fresh = active.filter((order) => order.status === "paid" && seen.current && !seen.current.has(order.id))
+      if (fresh.length && chimeOn.current) chime.play()
+      seen.current = new Set(active.map((order) => order.id))
+      setOrders(active)
+      setError("")
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "No se pudieron cargar los pedidos")
+    }
+  }, [businessId, chime])
 
   useEffect(() => {
     if (!businessId) return
-    const date = mexicoCityDate()
-
-    async function refresh() {
-      try {
-        const [orderList, daily] = await Promise.all([
-          api<KitchenOrder[]>(`/api/v1/businesses/${businessId}/orders`),
-          api<DailyReport>(`/api/v1/businesses/${businessId}/reports/daily?date=${date}`),
-        ])
-        for (const item of orderList) {
-          if (!seenIds.current.has(item.id)) {
-            seenIds.current.add(item.id)
-            if (alertsOnRef.current && ordersHydrated.current) {
-              beep()
-            }
-          }
-        }
-        ordersHydrated.current = true
-        setOrders(orderList)
-        setReport(daily)
-        setError("")
-      } catch (reason) {
-        setError(reason instanceof Error ? reason.message : "No se pudieron cargar los pedidos")
-      }
-    }
-
     void refresh()
     const timer = window.setInterval(() => void refresh(), 4000)
+    const date = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Mexico_City" }).format(new Date())
+    api<DailyReport>(`/api/v1/businesses/${businessId}/reports/daily?date=${date}`).then(setReport).catch(() => setReport(null))
     return () => window.clearInterval(timer)
-  }, [businessId])
+  }, [businessId, refresh])
 
-  async function transition(orderId: string, to_status: string) {
+  async function advance(order: KitchenOrder, to: string) {
     if (!businessId) return
+    setBusy(order.id)
     setError("")
     try {
-      await api(`/api/v1/businesses/${businessId}/orders/${orderId}/transition`, {
+      await api(`/api/v1/businesses/${businessId}/orders/${order.id}/transition`, {
         method: "POST",
-        body: JSON.stringify({ to_status }),
+        body: JSON.stringify({ to_status: to }),
       })
+      await refresh()
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "No se pudo actualizar el pedido")
+    } finally {
+      setBusy(null)
     }
-  }
-
-  function nextAction(status: string): { label: string; to: string } | null {
-    if (status === "paid") return { label: "Preparar", to: "preparing" }
-    if (status === "preparing") return { label: "Listo", to: "ready" }
-    return null
-  }
-
-  function canMarkDelivered(status: string): boolean {
-    return status === "paid" || status === "preparing" || status === "ready"
-  }
-
-  if (!businessId && !error) {
-    return (
-      <main className="shell">
-        <p>Cargando…</p>
-      </main>
-    )
   }
 
   return (
-    <main className="shell">
-      <BackLink to="/panel">Volver al panel</BackLink>
+    <PanelLayout membership={membership}>
       <div className="topbar">
         <h1>Cocina</h1>
-        <button type="button" onClick={() => setAlertsOn(true)}>
-          Activar aviso
+        <button type="button" className={chime.on ? "sound on" : "sound quiet"} aria-pressed={chime.on} onClick={() => void chime.toggle()}>
+          {chime.on ? "Sonido activado" : "Activar sonido"}
         </button>
       </div>
+      <p className="hint">
+        {chime.on ? "Sonará cada vez que entre un pedido pagado. Deja esta pantalla abierta." : "Actívalo para escuchar cada pedido pagado nuevo."}
+        {report ? ` Hoy: ${formatMxn(report.confirmed_centavos)} en ${report.count} cobros.` : ""}
+      </p>
       {error ? <p className="error">{error}</p> : null}
-      {report ? (
-        <p>
-          Corte del día ({report.date}): {formatMxn(report.confirmed_centavos)} · {report.count} cobros confirmados
-        </p>
-      ) : null}
-      {businessId ? (
-        <p>
-          <a href={`/api/v1/businesses/${businessId}/reports/payments.csv`}>Descargar pagos CSV</a>
-        </p>
-      ) : null}
-      <div className="stack">
-        {orders.length === 0 ? <p>Sin pedidos activos.</p> : null}
-        {orders.map((order) => {
-          const action = nextAction(order.status)
+      {orders.length === 0 ? <p className="empty">Sin pedidos por preparar. Los pedidos aparecen aquí en cuanto se pagan.</p> : null}
+      <div className="board">
+        {columns.map((column) => {
+          const list = orders.filter((order) => order.status === column.status)
+          if (list.length === 0) return null
           return (
-            <article key={order.id} className="product">
-              <div className="row">
-                <strong>
-                  #{order.order_number} · {order.customer_alias ?? "Cliente"} · {order.service_ref ?? "—"}
-                </strong>
-                <span className="price">{formatMxn(order.total_centavos)}</span>
-              </div>
-              <p>
-                {order.status} · {new Date(order.created_at).toLocaleString("es-MX", { timeZone: "America/Mexico_City" })}
-              </p>
-              {action ? (
-                <button type="button" onClick={() => void transition(order.id, action.to)}>
-                  {action.label}
-                </button>
-              ) : null}
-              {canMarkDelivered(order.status) ? (
-                <button type="button" onClick={() => void transition(order.id, "completed")}>
-                  Entregada
-                </button>
-              ) : null}
-            </article>
+            <section key={column.status} className={`board-col col-${column.status}`}>
+              <h2>{column.title} <span className="count">{list.length}</span></h2>
+              {list.map((order) => (
+                <article key={order.id} className="order-card">
+                  <div className="order-card-top">
+                    <span className="order-number">#{order.order_number}</span>
+                    <span className="hint">{minutesAgo(order.created_at)}</span>
+                  </div>
+                  <ul className="order-lines">
+                    {order.lines.map((line, index) => (
+                      <li key={`${line.name}-${index}`}><strong>{line.quantity}×</strong> {line.name}</li>
+                    ))}
+                  </ul>
+                  <p className="order-meta">
+                    {order.customer_alias ?? "Cliente"}
+                    {order.service_ref ? ` · ${order.service_ref}` : ""} · {formatMxn(order.total_centavos)}
+                  </p>
+                  <button type="button" disabled={busy === order.id} onClick={() => void advance(order, column.to)}>
+                    {busy === order.id ? "Guardando…" : column.action}
+                  </button>
+                </article>
+              ))}
+            </section>
           )
         })}
       </div>
-    </main>
+      {businessId ? (
+        <p className="legal">
+          <a href={`/api/v1/businesses/${businessId}/reports/payments.csv`}>Descargar pagos (CSV)</a>
+        </p>
+      ) : null}
+    </PanelLayout>
   )
 }

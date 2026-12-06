@@ -103,6 +103,10 @@ def _int_env(name: str, default: int) -> int:
 
 
 # Topes del cobro real. Los cobros de un negocio demo por encima del tope se simulan.
+def demo_charge_centavos() -> int:
+    return _demo_real_max_centavos()
+
+
 def _demo_real_max_centavos() -> int:
     return _int_env("DEMO_REAL_MAX_CENTAVOS", 100)
 
@@ -578,7 +582,11 @@ def create_payment_attempt(token: str, body: PaymentAttemptIn, response: Respons
         attempt_id = str(uuid4())
         amount_centavos = int(locked["total_centavos"])
         info = _payment_context(conn, order)
-        real = pey.configured() and (not info["is_demo"] or amount_centavos <= _demo_real_max_centavos())
+        real = pey.configured()
+        if real and info["is_demo"]:
+            # La demo nunca simula y nunca cobra de más: cualquier pedido se cobra con un CoDi real de prueba
+            # por el tope (1 peso por omisión). El pedido queda pagado al confirmarse ese cobro.
+            amount_centavos = min(amount_centavos, _demo_real_max_centavos())
         bank_account_id = None
         if real:
             if info["is_demo"]:
@@ -736,7 +744,22 @@ def list_orders(business_id: UUID, request: Request) -> list[dict]:
             ),
             {"business_id": str(business_id)},
         ).mappings().all()
-    return [_member_order(row) for row in rows]
+        # Lo que hay que preparar: cocina y caja necesitan ver los platillos, no solo el total.
+        lines = conn.execute(
+            text(
+                """
+                SELECT order_id::text AS order_id, name, quantity
+                FROM order_lines
+                WHERE business_id = :business_id
+                ORDER BY id
+                """
+            ),
+            {"business_id": str(business_id)},
+        ).mappings().all()
+    by_order: dict[str, list[dict]] = {}
+    for line in lines:
+        by_order.setdefault(line["order_id"], []).append({"name": line["name"], "quantity": line["quantity"]})
+    return [{**_member_order(row), "lines": by_order.get(row["id"], [])} for row in rows]
 
 
 @router.post("/businesses/{business_id}/orders/{order_id}/transition")
