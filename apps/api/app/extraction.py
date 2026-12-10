@@ -6,8 +6,8 @@ import urllib.request
 from collections.abc import Callable
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-DEFAULT_MODEL = "google/gemini-3-flash-preview"
-FALLBACK_MODEL = "google/gemini-2.5-flash-lite"
+DEFAULT_MODEL = "meta/muse-ember-1.1:free"
+FALLBACK_MODEL = "anthropic/claude-haiku-5.5"
 PRICE_WARNING = "precio ilegible"
 
 Transport = Callable[[str, dict[str, str], dict], dict]

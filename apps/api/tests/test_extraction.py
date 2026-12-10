@@ -72,7 +72,7 @@ def test_openrouter_request_sends_bearer_model_and_data_url(monkeypatch):
     draft = extract_menu([PNG], transport=transport)
     assert seen["url"] == "https://openrouter.ai/api/v1/chat/completions"
     assert seen["headers"]["Authorization"] == "Bearer test-key"
-    assert seen["payload"]["model"] == "google/gemini-3-flash-preview"
+    assert seen["payload"]["model"] == "meta/muse-ember-1.1:free"
     content = seen["payload"]["messages"][0]["content"]
     prompt = content[0]["text"]
     assert "JSON" in prompt
@@ -136,7 +136,7 @@ def test_prose_is_an_error_after_trying_the_fallback_model(monkeypatch):
 
     with pytest.raises(ExtractionError):
         extract_menu([PNG], transport=transport)
-    assert models == ["google/gemini-3-flash-preview", "google/gemini-2.5-flash-lite"]
+    assert models == ["meta/muse-ember-1.1:free", "anthropic/claude-haiku-5.5"]
 
 
 def test_network_failure_falls_back_to_the_second_model(monkeypatch):
@@ -144,7 +144,7 @@ def test_network_failure_falls_back_to_the_second_model(monkeypatch):
     monkeypatch.delenv("OPENROUTER_MODEL", raising=False)
 
     def transport(url, headers, payload):
-        if payload["model"] == "google/gemini-3-flash-preview":
+        if payload["model"] == "meta/muse-ember-1.1:free":
             raise TimeoutError
         return _completion(_menu_json())
 

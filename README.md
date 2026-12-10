@@ -106,7 +106,7 @@ Protecciones:
 ### Lectura de la carta
 
 La foto se normaliza en el servidor y se manda a OpenRouter:
-- Modelo `google/gemini-3-flash-preview`, con `google/gemini-2.5-flash-lite` de respaldo.
+- Modelo `meta/muse-ember-1.1:free` (gratuito), con `anthropic/claude-haiku-5.5` de respaldo.
 - El resultado es un borrador que el dueño revisa; un precio ilegible queda vacío para que lo corrija.
 - Si el modelo falla, se dice (502) en vez de inventar platillos.
 - Sin `OPENROUTER_API_KEY` la foto no sale del servidor y se usa un borrador de ejemplo.
