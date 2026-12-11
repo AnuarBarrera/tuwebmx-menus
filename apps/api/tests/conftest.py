@@ -90,3 +90,8 @@ def no_real_mail(monkeypatch):
         raise AssertionError(f"una prueba intentó mandar correo: {request.url}")
 
     monkeypatch.setattr(mailer_module, "_transport", httpx.MockTransport(refuse))
+
+    def refuse_smtp(host, port, timeout):
+        raise AssertionError(f"una prueba intentó mandar correo por SMTP: {host}:{port}")
+
+    monkeypatch.setattr(mailer_module, "_smtp_factory", refuse_smtp)

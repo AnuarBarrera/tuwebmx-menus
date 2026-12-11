@@ -1,5 +1,6 @@
 import json
 import re
+import smtplib
 
 import httpx
 import pytest
@@ -7,18 +8,52 @@ import pytest
 import app.mailer as mailer
 
 
+class FakeSMTP:
+    """Hace de smtp.resend.com: guarda lo que llega o falla si se le pide."""
+
+    def __init__(self, inbox: "Inbox"):
+        self.inbox = inbox
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def login(self, user, password):
+        assert (user, password) == ("resend", "re_test")
+
+    def send_message(self, message):
+        if self.inbox.smtp_fails:
+            raise smtplib.SMTPServerDisconnected("caído")
+        text = message.get_body(preferencelist=("plain",)).get_content()
+        self.inbox.messages.append(
+            {"via": "smtp", "from": message["From"], "to": [message["To"]], "text": text}
+        )
+
+
 class Inbox:
     def __init__(self):
         self.messages: list[dict] = []
         self.status = 200
+        self.network_down = False
+        self.smtp_fails = False
+        self.smtp_calls = 0
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         assert str(request.url) == mailer.RESEND_URL
         assert request.headers["authorization"] == "Bearer re_test"
+        if self.network_down:
+            raise httpx.ConnectError("Network is unreachable", request=request)
         if self.status != 200:
             return httpx.Response(self.status, json={"message": "falla"})
-        self.messages.append(json.loads(request.content))
+        self.messages.append({"via": "api", **json.loads(request.content)})
         return httpx.Response(200, json={"id": "email_1"})
+
+    def smtp(self, host, port, timeout):
+        assert (host, port) == ("smtp.resend.com", 465)
+        self.smtp_calls += 1
+        return FakeSMTP(self)
 
     def last_code(self) -> str:
         text = self.messages[-1]["text"]
@@ -33,6 +68,7 @@ def inbox(monkeypatch) -> Inbox:
     monkeypatch.setenv("RESEND_API_KEY", "re_test")
     monkeypatch.setenv("MAIL_FROM", "no-reply@menus.example.com")
     monkeypatch.setattr(mailer, "_transport", httpx.MockTransport(box))
+    monkeypatch.setattr(mailer, "_smtp_factory", box.smtp)
     return box
 
 
@@ -97,8 +133,30 @@ def test_code_requests_are_rate_limited(client, inbox):
 
 def test_mail_failure_returns_502_and_the_code_is_void(client, inbox):
     inbox.status = 500
+    inbox.smtp_fails = True
     assert _ask(client).status_code == 502
+    assert inbox.smtp_calls == 1
     assert _verify(client, "12345678").status_code == 400
+
+
+@pytest.mark.parametrize("failure", ["network", 500, 429])
+def test_smtp_backs_up_the_api_when_it_does_not_answer(client, inbox, failure):
+    if failure == "network":
+        inbox.network_down = True
+    else:
+        inbox.status = failure
+    assert _ask(client).status_code == 202
+    [message] = inbox.messages
+    assert message["via"] == "smtp"
+    assert message["to"] == ["ana@example.com"]
+    assert message["from"] == "TuWebMX Menús <no-reply@menus.example.com>"
+    assert _verify(client, inbox.last_code()).status_code == 200
+
+
+def test_api_rejection_is_not_retried_by_smtp(client, inbox):
+    inbox.status = 422
+    assert _ask(client).status_code == 502
+    assert inbox.smtp_calls == 0
 
 
 def test_without_mail_config_the_endpoint_says_so(client):

@@ -160,7 +160,7 @@ Abre http://localhost:8585. Los valores `change-me` del ejemplo no son secretos 
 | `SESSION_COOKIE_SECURE` | `true` detrás de HTTPS. |
 | `PEY_API_KEY`, `PEY_WEBHOOK_SECRET` | Cobro real con Pey. Vacías, el cobro se simula. |
 | `PEY_PHONE_LIMIT_PER_HOUR`, `PEY_GLOBAL_LIMIT_PER_HOUR` | Topes de push CoDi (3 y 60). |
-| `RESEND_API_KEY`, `MAIL_FROM` | Envío del código de acceso. Sin ellas, entrar por código responde 503. |
+| `RESEND_API_KEY`, `MAIL_FROM` | Envío del código de acceso por la API de Resend; si no responde, por su SMTP (`smtp.resend.com:465`) con la misma clave. Sin ellas, entrar por código responde 503. |
 | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | Lectura de la foto de la carta. |
 | `UPLOAD_DIR` | Fotos subidas (volumen `uploads`). |
 | `DEMO_ENABLED` | Muestra «Probar la demo». |
@@ -184,7 +184,7 @@ docker compose run --rm --no-deps -v "$PWD/apps/api:/app" -w /app \
   api sh -c "pip install -q pytest && python -m pytest -q"
 ```
 
-Son 81 pruebas, entre ellas:
+Son 85 pruebas, entre ellas:
 - aislamiento entre negocios (RLS);
 - pedidos idempotentes y estados;
 - cobro Pey y webhook;
